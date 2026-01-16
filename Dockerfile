@@ -1,0 +1,102 @@
+# syntax=docker/dockerfile:1.4
+FROM archlinux:latest
+
+LABEL \
+  org.opencontainers.image.title="Container for archlinux" \
+  org.opencontainers.image.description="Arch Linux base image that allows you to connect and run with a non-root user created inside the container" \
+  org.opencontainers.image.authors="Ruben Suarez Alvarez <rubensa@gmail.com>" \
+  org.opencontainers.image.vendor="rubensa" \
+  org.opencontainers.image.url="https://hub.docker.com/r/rubensa/archlinux" \
+  org.opencontainers.image.source="https://github.com/rubensa/docker-archlinux" \
+  org.opencontainers.image.licenses="AGPL-3.0"
+
+# Architecture component of TARGETPLATFORM (platform of the build result)
+ARG TARGETARCH
+
+# Define non-root user and group id's
+ARG USER_ID=1000
+ARG GROUP_ID=1000
+
+# Define non-root user and group names
+ARG USER_NAME=user
+ARG GROUP_NAME=group
+
+# Expose non-root user and group names
+ENV USER_NAME=${USER_NAME}
+ENV GROUP_NAME=${GROUP_NAME}
+
+# Create a non-root user with custom group
+RUN <<EOT
+  echo "# Creating group '${GROUP_NAME}' (${GROUP_ID})..."
+  groupadd --gid ${GROUP_ID} ${GROUP_NAME}
+  echo "# Creating user '${USER_NAME}' (${USER_ID}) and adding it to '${GROUP_NAME}'..."
+  useradd --uid ${USER_ID} --gid ${GROUP_NAME} --home /home/${USER_NAME} --create-home --shell /bin/bash ${USER_NAME}
+  passwd -d ${USER_NAME}
+  #
+  # Create some user directories
+  echo "# Creating directories '.config' and '.local/bin' under user HOME directory..."
+  mkdir -p /home/${USER_NAME}/.config
+  mkdir -p /home/${USER_NAME}/.local/bin
+  chown -R ${USER_NAME}:${GROUP_NAME} /home/${USER_NAME}
+  #
+  # Set default non-root user umask to 002 to give group all file permissions (interactive non-login shell)
+  # Allow override by setting UMASK_SET environment variable
+  echo "# Configuring defult user mask (${UMASK_SET:-002})..."
+  printf "\nUMASK_SET=\${UMASK_SET:-002}\numask \"\${UMASK_SET}\"\n" >> /home/${USER_NAME}/.bashrc
+EOT
+
+# fixuid version to install (https://github.com/boxboat/fixuid/releases)
+ARG FIXUID_VERSION=0.6.0
+# Add fixuid
+ADD https://github.com/boxboat/fixuid/releases/download/v${FIXUID_VERSION}/fixuid-${FIXUID_VERSION}-linux-${TARGETARCH}.tar.gz /tmp/fixuid-linux.tar.gz
+# Install fixuid
+RUN <<EOT
+  echo "# Installing fixuid..."
+  tar -C /sbin -xzf /tmp/fixuid-linux.tar.gz
+  rm /tmp/fixuid-linux.tar.gz
+  chown root:root /sbin/fixuid
+  chmod 4755 /sbin/fixuid
+  mkdir -p /etc/fixuid
+  #
+  # Configure fixuid to fix user home folder
+  printf "user: ${USER_NAME}\ngroup: ${GROUP_NAME}\npaths:\n  - /home/${USER_NAME}" > /etc/fixuid/config.yml
+EOT
+
+# Configure pacman and install basic packages
+RUN <<EOT
+  # Update repository and system
+  echo "# Configuring pacman..."
+  pacman -Sy --noconfirm
+EOT
+
+# Install sudo
+RUN <<EOT
+  echo "# Installing sudo..."
+  pacman -S sudo --noconfirm
+  #
+  # Add sudo support for non-root user
+  echo "# Allow 'sudo' for '${USER_NAME}'"
+  echo "${USER_NAME} ALL=(ALL:ALL) NOPASSWD:ALL" > /etc/sudoers.d/${USER_NAME}
+  chmod 0440 /etc/sudoers.d/${USER_NAME}
+EOT
+
+# Tell docker that all future commands should be run as the non-root user
+USER ${USER_NAME}
+
+# Set user home directory (see: https://github.com/microsoft/vscode-remote-release/issues/852)
+ENV HOME=/home/${USER_NAME}
+
+# Set the default shell to bash rather than sh
+ENV SHELL=/bin/bash
+
+# Define work volume
+VOLUME /work
+
+# Set default working directory to /work volume
+WORKDIR /work
+
+# Always execute fixuid
+ENTRYPOINT [ "/sbin/fixuid" ]
+
+# Default command is to launch an interactive bash shell
+CMD [ "bash", "-i" ]
